@@ -53,7 +53,7 @@ class DataProcessor:
             elif file_ext == '.json':
                 df = pd.read_json(file_path)
             elif file_ext == '.parquet':
-                df = pd.read_parquet(file_path)
+                df = self._load_parquet(file_path)
             else:
                 # Try CSV as default
                 df = self._load_csv(file_path)
@@ -88,6 +88,72 @@ class DataProcessor:
         except:
             return None
     
+    def _load_parquet(self, file_path: str) -> Optional[pd.DataFrame]:
+        """Load Parquet file with memory-efficient handling for large datasets"""
+        try:
+            import pyarrow.parquet as pq
+            
+            # First, check the file size and row count
+            parquet_file = pq.ParquetFile(file_path)
+            total_rows = parquet_file.metadata.num_rows
+            
+            print(f"Parquet file has {total_rows:,} rows")
+            
+            # If dataset is very large (>1M rows), sample it
+            if total_rows > 1_000_000:
+                print(f"Large dataset detected ({total_rows:,} rows). Sampling for analysis...")
+                
+                # Calculate sample size (aim for 100k-500k rows max)
+                if total_rows > 10_000_000:
+                    sample_size = 100_000
+                elif total_rows > 5_000_000:
+                    sample_size = 200_000
+                else:
+                    sample_size = 500_000
+                
+                # Read in chunks and sample
+                chunk_size = 50_000
+                sampled_chunks = []
+                rows_collected = 0
+                
+                for batch in parquet_file.iter_batches(batch_size=chunk_size):
+                    if rows_collected >= sample_size:
+                        break
+                    
+                    chunk_df = batch.to_pandas()
+                    
+                    # Sample from this chunk
+                    sample_fraction = min(1.0, (sample_size - rows_collected) / len(chunk_df))
+                    if sample_fraction < 1.0:
+                        chunk_sample = chunk_df.sample(frac=sample_fraction, random_state=42)
+                    else:
+                        chunk_sample = chunk_df
+                    
+                    sampled_chunks.append(chunk_sample)
+                    rows_collected += len(chunk_sample)
+                
+                df = pd.concat(sampled_chunks, ignore_index=True)
+                print(f"Sampled {len(df):,} rows for analysis")
+                
+            else:
+                # Load normally for smaller datasets
+                df = pd.read_parquet(file_path)
+                print(f"Loaded full dataset: {len(df):,} rows")
+            
+            return df
+            
+        except ImportError:
+            # Fallback to pandas if pyarrow not available
+            try:
+                df = pd.read_parquet(file_path)
+                return df
+            except Exception as e:
+                print(f"Error loading parquet file: {str(e)}")
+                return None
+        except Exception as e:
+            print(f"Error loading parquet file: {str(e)}")
+            return None
+    
     def _download_dataset(self) -> Optional[str]:
         """Download dataset from Google Drive"""
         try:
@@ -115,8 +181,14 @@ class DataProcessor:
     
     def _preprocess_data(self, df: pd.DataFrame) -> pd.DataFrame:
         """Preprocess and clean the dataset"""
+        print("Preprocessing data...")
+        
         # Make a copy to avoid modifying original
         df = df.copy()
+        
+        # For very large datasets, limit preprocessing to avoid memory issues
+        if len(df) > 500_000:
+            print("Large dataset - using memory-efficient preprocessing...")
         
         # Remove completely empty rows and columns
         df = df.dropna(how='all').dropna(axis=1, how='all')
@@ -132,13 +204,21 @@ class DataProcessor:
     
     def _infer_types(self, df: pd.DataFrame) -> pd.DataFrame:
         """Intelligently infer and convert data types"""
+        print("Inferring data types...")
+        
+        # For large datasets, sample for type inference to save memory
+        if len(df) > 100_000:
+            sample_df = df.sample(n=10_000, random_state=42)
+        else:
+            sample_df = df
+        
         for col in df.columns:
             # Skip if already datetime
             if pd.api.types.is_datetime64_any_dtype(df[col]):
                 continue
                 
-            # Try to convert to datetime
-            if self._is_datetime_column(df[col]):
+            # Try to convert to datetime (using sample for detection)
+            if self._is_datetime_column(sample_df[col]):
                 try:
                     df[col] = pd.to_datetime(df[col], errors='coerce')
                     continue

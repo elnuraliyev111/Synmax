@@ -121,6 +121,20 @@ def main():
                     console.print("[yellow]Thank you for using Data Agent! 👋[/yellow]")
                     break
                 
+                # Special commands that don't need LLM
+                if query.lower() in ['explore', 'columns', 'info', 'structure']:
+                    console.print(f"[bold blue]📊 Dataset Structure:[/bold blue]")
+                    console.print(f"Shape: {df.shape[0]:,} rows × {df.shape[1]} columns")
+                    console.print(f"\nColumns:")
+                    for i, col in enumerate(df.columns, 1):
+                        col_type = str(df[col].dtype)
+                        non_null = df[col].count()
+                        console.print(f"  {i:2d}. {col:<30} ({col_type:<10}) - {non_null:,} non-null")
+                    
+                    console.print(f"\nSample data (first 3 rows):")
+                    console.print(df.head(3).to_string())
+                    continue
+                
                 # Process query
                 console.print(f"[yellow]🤔 Analyzing your query...[/yellow]")
                 
@@ -137,7 +151,12 @@ def main():
                 
                 # Generate response
                 console.print(f"[yellow]🎯 Generating insights...[/yellow]")
-                response = llm_interface.generate_response(query, plan, results, df)
+                try:
+                    response = llm_interface.generate_response(query, plan, results, {'total_records': len(df)})
+                except Exception as e:
+                    # If LLM fails, show raw results
+                    console.print(f"[yellow]⚠️ LLM unavailable, showing raw analysis results:[/yellow]")
+                    response = f"Analysis completed successfully!\n\nQuery: {query}\nAnalysis Type: {plan.get('analysis_type', 'unknown')}\nColumns Analyzed: {', '.join(plan.get('columns_needed', []))}\n\nRaw Results:\n{str(results)[:1000]}..."
                 
                 # Display results
                 console.print(f"\n[bold blue]Analysis Results:[/bold blue]")
